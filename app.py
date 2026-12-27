@@ -609,7 +609,11 @@ with st.sidebar:
 
     user_name_input = st.text_input(
         "My name for extra redaction (optional)",
-        placeholder="Removed before sending lines to Gemini",
+        placeholder=(
+            "Removed from proof lines (no API calls in demo mode)"
+            if demo_mode
+            else "Removed before sending lines to Gemini"
+        ),
     )
 
     st.divider()
@@ -1050,24 +1054,46 @@ if scored_jobs:
                         st.caption("Nothing was sent to Gemini.")
 
 elif not st.session_state["last_error"] and not st.session_state["last_empty_message"] and pending is None:
+    if demo_mode:
+        st.markdown(
+            '<div class="jf-state-card">'
+            '<div style="font-size:1.08rem; font-weight:700; margin-bottom:0.25rem;">Try JobFit AI with fictional sample jobs</div>'
+            '<div class="jf-muted">Public Demo Mode uses clearly labelled fictional jobs and makes no API calls. Do not upload a real resume.</div>'
+            '<div class="jf-step-grid">'
+            '<div class="jf-step"><span class="jf-step-num">1</span><b>Use dummy PDF</b><br/><span class="jf-muted">Click <b>Try with built-in dummy resume</b> or upload a fictional test PDF</span></div>'
+            '<div class="jf-step"><span class="jf-step-num">2</span><b>Run Demo Match</b><br/><span class="jf-muted">Hybrid score, missing skills &amp; proof lines (no API calls)</span></div>'
+            '<div class="jf-step"><span class="jf-step-num">3</span><b>Explain match</b><br/><span class="jf-muted">Non-LLM preview built locally with no API calls</span></div>'
+            "</div></div>",
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            '<div class="jf-state-card">'
+            '<div style="font-size:1.08rem; font-weight:700; margin-bottom:0.25rem;">Ready to find your best-fit roles in India</div>'
+            '<div class="jf-muted">Quick test: upload <code>sample_data/dummy_resume.pdf</code> to run instantly with cached Adzuna jobs (0 API calls).</div>'
+            '<div class="jf-step-grid">'
+            '<div class="jf-step"><span class="jf-step-num">1</span><b>Upload PDF</b><br/><span class="jf-muted">Text-based resume in the sidebar</span></div>'
+            '<div class="jf-step"><span class="jf-step-num">2</span><b>Find &amp; Match</b><br/><span class="jf-muted">Hybrid score, missing skills &amp; proof lines</span></div>'
+            '<div class="jf-step"><span class="jf-step-num">3</span><b>Explain match</b><br/><span class="jf-muted">On-demand Gemini check with PII stripped</span></div>'
+            "</div></div>",
+            unsafe_allow_html=True,
+        )
+
+# -------------------- FOOTER --------------------
+if demo_mode:
     st.markdown(
-        '<div class="jf-state-card">'
-        '<div style="font-size:1.08rem; font-weight:700; margin-bottom:0.25rem;">Ready to find your best-fit roles in India</div>'
-        '<div class="jf-muted">Quick test: upload <code>sample_data/dummy_resume.pdf</code> to run instantly with cached Adzuna jobs (0 API calls).</div>'
-        '<div class="jf-step-grid">'
-        '<div class="jf-step"><span class="jf-step-num">1</span><b>Upload PDF</b><br/><span class="jf-muted">Text-based resume in the sidebar</span></div>'
-        '<div class="jf-step"><span class="jf-step-num">2</span><b>Find &amp; Match</b><br/><span class="jf-muted">Hybrid score, missing skills &amp; proof lines</span></div>'
-        '<div class="jf-step"><span class="jf-step-num">3</span><b>Explain match</b><br/><span class="jf-muted">On-demand Gemini check with PII stripped</span></div>'
-        "</div></div>",
+        '<div class="jf-footer">'
+        "<b>Public Demo Mode:</b> uses clearly labelled fictional sample jobs and makes no API calls. "
+        "Please do not upload a real resume."
+        "</div>",
         unsafe_allow_html=True,
     )
-
-# -------------------- REQUIRED ADZUNA ATTRIBUTION FOOTER --------------------
-st.markdown(
-    '<div class="jf-footer">'
-    'Jobs powered by <a href="https://www.adzuna.in/" target="_blank" rel="noopener">Adzuna</a>. '
-    "Job descriptions shown are truncated snippets per Adzuna API terms. "
-    "Resume files are processed locally; only redacted proof lines are sent to Gemini when you click <b>Explain match</b>."
-    "</div>",
-    unsafe_allow_html=True,
-)
+else:
+    st.markdown(
+        '<div class="jf-footer">'
+        'Jobs powered by <a href="https://www.adzuna.in/" target="_blank" rel="noopener">Adzuna</a>. '
+        "Job descriptions shown are truncated snippets per Adzuna API terms. "
+        "Resume files are processed locally; only redacted proof lines are sent to Gemini when you click <b>Explain match</b>."
+        "</div>",
+        unsafe_allow_html=True,
+    )
