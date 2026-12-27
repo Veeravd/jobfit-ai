@@ -1,0 +1,31 @@
+# Python environment & cache
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# macOS files
+.DS_Store
+
+# Environment variables & API keys (never commit secrets)
+.env
+.env.*
+!.env.example
+
+# Never commit real resumes or personal PDFs anywhere (including eval/)
+*.pdf
+!sample_data/dummy_resume.pdf
+!sample_data/empty_resume.pdf
+!sample_data/scanned_resume.pdf
+
+# Local API response cache (avoid committing cached API payloads)
+cache/
+
+# Keep private or real evaluation data out of Git
+eval/private/
+eval/raw_resumes/
+eval/*real*
+eval/*private*
+resumes/
