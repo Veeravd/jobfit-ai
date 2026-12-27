@@ -3,16 +3,32 @@
 from __future__ import annotations
 
 import html
+import os
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import streamlit as st
 
-from jobs import JobFetchError, build_search_query, check_cache_status, fetch_jobs
+from jobs import (
+    JobFetchError,
+    build_search_query,
+    check_cache_status,
+    fetch_jobs,
+    has_adzuna_credentials,
+    load_demo_jobs,
+)
 from matcher import score_jobs, sort_jobs
-from rag import explain_match_with_gemini, retrieve_proof_lines
+from rag import (
+    build_demo_explanation,
+    explain_match_with_gemini,
+    has_gemini_key,
+    retrieve_proof_lines,
+)
 from reader import ResumeReadError, extract_text_from_pdf
 from skills import extract_skills
+
+DUMMY_RESUME_PATH = Path(__file__).resolve().parent / "sample_data" / "dummy_resume.pdf"
 
 SORT_OPTIONS = {
     "Hybrid (50% Keyword + 50% Embedding)": "hybrid",
@@ -184,6 +200,27 @@ st.markdown(
       .jf-exp-fresher { background: #0D9488; }
       .jf-exp-experienced { background: #B45309; }
       .jf-exp-unknown { background: #475569; }
+      .jf-demo-pill {
+        display: inline-block;
+        padding: 0.2rem 0.6rem;
+        margin-left: 0.35rem;
+        border-radius: 999px;
+        font-size: 0.72rem;
+        font-weight: 800;
+        letter-spacing: 0.04em;
+        background: #4F46E5;
+        color: #FFFFFF;
+      }
+      .jf-demo-banner {
+        border-radius: 12px;
+        padding: 0.85rem 1.1rem;
+        margin: 0.2rem 0 1rem 0;
+        border: 1px solid rgba(79, 70, 229, 0.45);
+        border-left: 5px solid #4F46E5;
+        background: rgba(79, 70, 229, 0.10);
+        color: var(--text-color);
+        font-size: 0.92rem;
+      }
 
       /* Coloured score bars */
       .jf-bar-wrap {
@@ -440,6 +477,19 @@ def _format_timestamp(ts: float | None) -> str:
     return datetime.fromtimestamp(ts).strftime("%d %b %Y, %I:%M %p")
 
 
+def _sync_streamlit_secrets() -> None:
+    """Copy top-level Streamlit Cloud secrets into os.environ when present."""
+    try:
+        for key in ("ADZUNA_APP_ID", "ADZUNA_APP_KEY", "GEMINI_API_KEY"):
+            if not os.getenv(key) and key in st.secrets:
+                val = str(st.secrets[key]).strip()
+                if val:
+                    os.environ[key] = val
+    except Exception:
+        # No secrets.toml configured locally (normal when using .env or Demo Mode).
+        pass
+
+
 def _init_state() -> None:
     defaults: dict[str, Any] = {
         "scored_jobs": [],
@@ -450,6 +500,7 @@ def _init_state() -> None:
         "search_location": "",
         "cache_note": "",
         "user_name": "",
+        "is_demo_run": False,
         "pending_live_confirm": None,
         "explanations": {},
         "last_error": "",
@@ -469,6 +520,7 @@ def _run_matching_pipeline(
     query: str,
     location: str,
     cache_note: str,
+    is_demo_run: bool = False,
 ) -> None:
     st.session_state["last_error"] = ""
     st.session_state["last_empty_message"] = ""
@@ -480,6 +532,7 @@ def _run_matching_pipeline(
     st.session_state["search_location"] = location
     st.session_state["cache_note"] = cache_note
     st.session_state["user_name"] = user_name
+    st.session_state["is_demo_run"] = is_demo_run
     st.session_state["raw_count"] = len(jobs_list)
 
     if not jobs_list:
@@ -507,15 +560,40 @@ def _run_matching_pipeline(
     st.session_state["scored_jobs"] = scored
 
 
+_sync_streamlit_secrets()
 _init_state()
+
+adzuna_keys_present = has_adzuna_credentials()
+gemini_key_present = has_gemini_key()
+no_api_keys_set = (not adzuna_keys_present) and (not gemini_key_present)
 
 # -------------------- SIDEBAR --------------------
 with st.sidebar:
     st.markdown("### 🎯 JobFit AI Controls")
+    demo_mode = st.toggle(
+        "Public Demo Mode",
+        value=not adzuna_keys_present,
+        help=(
+            "Uses clearly labelled fictional sample jobs with 0 Adzuna or Gemini calls. "
+            "Automatically ON when no API keys are configured."
+        ),
+    )
+    if demo_mode:
+        st.warning("Demo Mode ON: do NOT upload a real resume. Use dummy/sample text only.")
+    else:
+        st.caption(
+            f"Live Mode: Adzuna {'ready' if adzuna_keys_present else 'missing'} · "
+            f"Gemini {'ready' if gemini_key_present else 'missing (fallback)'}"
+        )
+
     uploaded_pdf = st.file_uploader(
-        "Upload Resume PDF",
+        "Upload Dummy / Sample Resume PDF" if demo_mode else "Upload Resume PDF",
         type=["pdf"],
-        help="Text-based PDF only. Scanned image PDFs are detected and rejected cleanly.",
+        help=(
+            "Do NOT upload a real resume in Public Demo Mode."
+            if demo_mode
+            else "Text-based PDF only. Scanned image PDFs are detected and rejected cleanly."
+        ),
     )
     role_override = st.text_input(
         "Preferred role (optional)",
@@ -524,6 +602,7 @@ with st.sidebar:
     city_override = st.text_input(
         "City in India (optional)",
         placeholder="Leave blank for All India",
+        disabled=demo_mode,
     )
     sort_label = st.selectbox("Sort / Scoring mode", list(SORT_OPTIONS.keys()), index=0)
     sort_mode = SORT_OPTIONS[sort_label]
@@ -534,39 +613,100 @@ with st.sidebar:
     )
 
     st.divider()
-    use_cached_jobs = st.toggle(
-        "Use cached jobs (save API calls)",
-        value=True,
-        help="Loads local cached results when available. Never silently calls Adzuna if cache expired.",
+    if not demo_mode:
+        use_cached_jobs = st.toggle(
+            "Use cached jobs (save API calls)",
+            value=True,
+            help="Loads local cached results when available. Never silently calls Adzuna if cache expired.",
+        )
+    else:
+        use_cached_jobs = True
+
+    find_clicked = st.button(
+        "Run Demo Match" if demo_mode else "Find & Match Jobs",
+        type="primary",
+        use_container_width=True,
     )
-    find_clicked = st.button("Find & Match Jobs", type="primary", use_container_width=True)
-    st.caption("Privacy: Name, email, phone & PIN codes are stripped before any Gemini call.")
+    try_dummy_clicked = False
+    if demo_mode and DUMMY_RESUME_PATH.exists():
+        try_dummy_clicked = st.button(
+            "Try with built-in dummy resume",
+            use_container_width=True,
+        )
+
+    if demo_mode:
+        st.caption("0 Adzuna calls · 0 Gemini calls · Fictional sample listings only.")
+    else:
+        st.caption("Privacy: Name, email, phone & PIN codes are stripped before any Gemini call.")
 
 # -------------------- GRADIENT HERO HEADER --------------------
+mode_pill = "🧪 Public Demo Mode" if demo_mode else "🇮🇳 India Jobs (Adzuna)"
+rag_pill = "🛡️ 0 API Calls (Fictional Data)" if demo_mode else "🔒 PII-Redacted Gemini RAG"
 st.markdown(
-    """
+    f"""
     <div class="jf-hero">
       <div class="jf-hero-title">🎯 JobFit AI</div>
       <p class="jf-hero-sub">
-        Match your resume PDF to real jobs in India with clear scores, missing skills,
+        Match a resume PDF to jobs in India with clear scores, missing skills,
         non-PII proof lines, and honest experience labels.
       </p>
-      <span class="jf-hero-pill">🇮🇳 India Jobs (Adzuna)</span>
+      <span class="jf-hero-pill">{mode_pill}</span>
       <span class="jf-hero-pill">🧾 Resume Proof Lines</span>
-      <span class="jf-hero-pill">🔒 PII-Redacted Gemini RAG</span>
+      <span class="jf-hero-pill">{rag_pill}</span>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
+if demo_mode:
+    reason_note = (
+        "No API keys are configured, so Public Demo Mode is turned on automatically. "
+        if no_api_keys_set
+        else "Public Demo Mode is turned on. "
+    )
+    st.markdown(
+        f'<div class="jf-demo-banner">'
+        f"<b>🧪 Public Demo Mode (Fictional Sample Jobs):</b> {reason_note}"
+        "This mode uses <b>clearly labelled fictional jobs</b> and makes "
+        "<b>0 Adzuna API calls and 0 Gemini API calls</b>. "
+        "<b>Do not upload a real resume</b> — use the built-in dummy resume or a fictional test PDF."
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
 # -------------------- MAIN ACTION --------------------
-if find_clicked:
+if try_dummy_clicked and demo_mode:
+    try:
+        demo_text = extract_text_from_pdf(DUMMY_RESUME_PATH)
+        demo_skills = extract_skills(demo_text)
+        demo_jobs = load_demo_jobs()
+    except (ResumeReadError, JobFetchError) as exc:
+        st.session_state["scored_jobs"] = []
+        st.session_state["last_error"] = str(exc)
+    else:
+        _run_matching_pipeline(
+            resume_text=demo_text,
+            resume_skills=demo_skills,
+            jobs_list=demo_jobs,
+            sort_mode=sort_mode,
+            user_name="Aarav Demo",
+            query="Fictional demo listings",
+            location="Sample India Cities",
+            cache_note="Public Demo Mode — 8 fictional sample jobs, 0 Adzuna / Gemini API calls.",
+            is_demo_run=True,
+        )
+elif find_clicked:
     st.session_state["last_error"] = ""
     st.session_state["last_empty_message"] = ""
     st.session_state["pending_live_confirm"] = None
 
     if uploaded_pdf is None:
-        st.session_state["last_error"] = "Please upload a resume PDF in the sidebar first."
+        st.session_state["last_error"] = (
+            "Upload a fictional/dummy resume PDF in the sidebar, or click "
+            "'Try with built-in dummy resume'."
+            if demo_mode
+            else "Please upload a resume PDF in the sidebar first."
+        )
     else:
         try:
             resume_text = extract_text_from_pdf(uploaded_pdf)
@@ -581,6 +721,27 @@ if find_clicked:
                     "No known skills were found in this resume. Add a preferred role "
                     "in the sidebar or update skills_list.json."
                 )
+            elif demo_mode:
+                try:
+                    demo_jobs = load_demo_jobs()
+                except JobFetchError as exc:
+                    st.session_state["scored_jobs"] = []
+                    st.session_state["last_error"] = str(exc)
+                else:
+                    _run_matching_pipeline(
+                        resume_text=resume_text,
+                        resume_skills=resume_skills,
+                        jobs_list=demo_jobs,
+                        sort_mode=sort_mode,
+                        user_name=user_name_input.strip(),
+                        query=role_override.strip() or "Fictional demo listings",
+                        location="Sample India Cities",
+                        cache_note=(
+                            f"Public Demo Mode — {len(demo_jobs)} fictional sample jobs, "
+                            "0 Adzuna / Gemini API calls."
+                        ),
+                        is_demo_run=True,
+                    )
             else:
                 query = build_search_query(resume_skills, role=role_override, max_skills=2)
                 location = city_override.strip()
@@ -599,6 +760,7 @@ if find_clicked:
                             f"Loaded from local cache ({_format_timestamp(cache_info['cached_at'])}) "
                             "— 0 new Adzuna API calls."
                         ),
+                        is_demo_run=False,
                     )
                 else:
                     # Cache is expired, missing, or user toggled cache off: ask FIRST!
@@ -755,25 +917,37 @@ if scored_jobs:
     with st.expander(f"Extracted Resume Skills ({len(resume_skills)})", expanded=True):
         st.markdown(_render_chips(resume_skills, "jf-chip-indigo"), unsafe_allow_html=True)
 
-    st.markdown(
-        '<div class="jf-notice">'
-        "ℹ️ <b>Heads up:</b> Adzuna's standard API returns <b>truncated description snippets</b>, "
-        "not full job postings. Missing skills and experience levels marked <b>Unknown</b> "
-        "may appear on the full job page."
-        "</div>",
-        unsafe_allow_html=True,
-    )
+    if st.session_state.get("is_demo_run"):
+        st.markdown(
+            '<div class="jf-notice">'
+            "🧪 <b>Demo Data:</b> These 8 jobs are <b>fictional sample listings</b> created for "
+            "Public Demo Mode (0 Adzuna calls, 0 Gemini calls). Scores and proof lines are computed "
+            "locally on the uploaded text."
+            "</div>",
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            '<div class="jf-notice">'
+            "ℹ️ <b>Heads up:</b> Adzuna's standard API returns <b>truncated description snippets</b>, "
+            "not full job postings. Missing skills and experience levels marked <b>Unknown</b> "
+            "may appear on the full job page."
+            "</div>",
+            unsafe_allow_html=True,
+        )
 
     st.markdown(f"### Top {len(display_jobs)} Matching Jobs")
 
     for rank, job in enumerate(display_jobs, start=1):
         job_key = job.get("id") or f"rank_{rank}"
+        is_demo_job = bool(job.get("is_demo"))
         with st.container(border=True):
             top_left, top_right = st.columns([4.1, 1.35])
             with top_left:
+                demo_badge = '<span class="jf-demo-pill">DEMO · FICTIONAL</span>' if is_demo_job else ""
                 st.markdown(f"#### {rank}. {job['title']}")
                 st.markdown(
-                    f"<div><b>{html.escape(job['company'])}</b> · {html.escape(job['location'])}</div>"
+                    f"<div><b>{html.escape(job['company'])}</b> · {html.escape(job['location'])}{demo_badge}</div>"
                     f'<div style="margin-top:0.35rem;">'
                     + _render_exp_badge(job["experience_label"], job["experience_display"])
                     + "</div>",
@@ -784,7 +958,9 @@ if scored_jobs:
                     _render_score_ring(job["hybrid_score"], job["score_basis"]),
                     unsafe_allow_html=True,
                 )
-                if job.get("apply_url"):
+                if is_demo_job:
+                    st.caption("Demo listing — no apply link")
+                elif job.get("apply_url"):
                     st.link_button("Apply ↗", job["apply_url"], use_container_width=True)
 
             # Coloured score bars (green high, amber medium, red low)
@@ -821,7 +997,9 @@ if scored_jobs:
                     unsafe_allow_html=True,
                 )
 
-            if job.get("is_truncated", True):
+            if is_demo_job:
+                st.markdown('<div class="jf-section-label">Fictional demo job description</div>', unsafe_allow_html=True)
+            elif job.get("is_truncated", True):
                 st.markdown('<div class="jf-section-label">Snippet preview (truncated by Adzuna API)</div>', unsafe_allow_html=True)
             st.write(job["description"] or "No description snippet provided.")
 
@@ -838,16 +1016,24 @@ if scored_jobs:
                 st.caption("No proof found in resume (no non-PII line met the similarity threshold).")
 
             if st.button("✨ Explain match", key=f"explain_{job_key}"):
-                with st.spinner("Calling Gemini using ONLY the redacted proof lines above..."):
-                    st.session_state["explanations"][job_key] = explain_match_with_gemini(
+                if is_demo_job or demo_mode:
+                    st.session_state["explanations"][job_key] = build_demo_explanation(
                         job,
                         proof_lines,
                     )
+                else:
+                    with st.spinner("Calling Gemini using ONLY the redacted proof lines above..."):
+                        st.session_state["explanations"][job_key] = explain_match_with_gemini(
+                            job,
+                            proof_lines,
+                        )
 
             exp_result = st.session_state["explanations"].get(job_key)
             if exp_result:
                 if exp_result["source"] == "gemini":
                     st.success(f"Gemini explanation ({exp_result['model']})")
+                elif exp_result["source"] == "demo_mode":
+                    st.info("Public Demo Mode — non-LLM preview (0 Gemini calls made)")
                 elif exp_result["source"] == "no_proof":
                     st.warning("No proof found in resume (Gemini call skipped)")
                 else:
@@ -858,6 +1044,8 @@ if scored_jobs:
                 with st.expander("What was sent to Gemini"):
                     if exp_result["sent_text"]:
                         st.code(exp_result["sent_text"], language="text")
+                    elif exp_result["source"] == "demo_mode":
+                        st.caption("Nothing was sent to Gemini (Public Demo Mode).")
                     else:
                         st.caption("Nothing was sent to Gemini.")
 

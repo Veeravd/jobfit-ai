@@ -297,6 +297,55 @@ def _build_extractive_fallback(
     }
 
 
+def has_gemini_key() -> bool:
+    """Return True if a non-placeholder GEMINI_API_KEY is configured."""
+    load_dotenv()
+    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    return bool(api_key) and api_key != "your_gemini_api_key_here"
+
+
+def build_demo_explanation(
+    job: dict[str, Any],
+    proof_lines: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Return a non-LLM preview explanation for Public Demo Mode (0 Gemini calls)."""
+    if not proof_lines:
+        return {
+            "source": "demo_mode",
+            "model": "",
+            "explanation": (
+                "Public Demo Mode (no Gemini call made): "
+                "No proof found in resume for this fictional job listing."
+            ),
+            "proof_lines": [],
+            "sent_text": "",
+            "error": "",
+        }
+
+    matched = job.get("matched_skills") or []
+    missing = job.get("missing_skills") or []
+    lines = ["Public Demo Mode (non-LLM preview — 0 Gemini API calls made):"]
+
+    if matched:
+        lines.append(f"- Matched skills detected: {', '.join(matched)}")
+    if missing:
+        lines.append(f"- Missing skills (no proof in matched list): {', '.join(missing)}")
+    else:
+        lines.append("- Missing skills: None detected in this fictional listing.")
+
+    for idx, item in enumerate(proof_lines, start=1):
+        lines.append(f"- [L{idx}] ({item['similarity']:.1f}% match): {item['text']}")
+
+    return {
+        "source": "demo_mode",
+        "model": "",
+        "explanation": "\n".join(lines),
+        "proof_lines": proof_lines,
+        "sent_text": "",
+        "error": "",
+    }
+
+
 def explain_match_with_gemini(
     job: dict[str, Any],
     proof_lines: list[dict[str, Any]],

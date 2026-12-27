@@ -19,6 +19,7 @@ from dotenv import load_dotenv
 ADZUNA_BASE_URL = "https://api.adzuna.com/v1/api/jobs"
 DEFAULT_COUNTRY = "in"
 DEFAULT_CACHE_PATH = Path(__file__).resolve().parent / "cache" / "adzuna_cache.json"
+DEFAULT_DEMO_JOBS_PATH = Path(__file__).resolve().parent / "sample_data" / "demo_jobs.json"
 DEFAULT_TIMEOUT_SECONDS = 15
 DEFAULT_CACHE_TTL_SECONDS = 24 * 60 * 60  # 24 hours
 
@@ -76,6 +77,37 @@ def load_adzuna_credentials() -> tuple[str, str]:
         )
 
     return app_id, app_key
+
+
+def has_adzuna_credentials() -> bool:
+    """Return True if non-placeholder Adzuna credentials are configured."""
+    try:
+        load_adzuna_credentials()
+        return True
+    except JobFetchError:
+        return False
+
+
+def load_demo_jobs(path: str | Path = DEFAULT_DEMO_JOBS_PATH) -> list[dict[str, Any]]:
+    """Load clearly labeled fictional jobs for Public Demo Mode (0 API calls)."""
+    demo_path = Path(path)
+    if not demo_path.exists():
+        raise JobFetchError(f"Demo jobs file not found: {demo_path}")
+
+    try:
+        payload = json.loads(demo_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise JobFetchError("Could not load fictional demo jobs file.") from exc
+
+    raw_jobs = payload.get("jobs")
+    if not isinstance(raw_jobs, list):
+        raise JobFetchError("Invalid demo jobs file format: 'jobs' must be a list.")
+
+    return [
+        {**item, "is_demo": True, "source": "Demo (fictional)", "apply_url": ""}
+        for item in raw_jobs
+        if isinstance(item, dict)
+    ]
 
 
 def build_search_query(

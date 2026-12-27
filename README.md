@@ -10,7 +10,8 @@ JobFit AI is a privacy-first Python & Streamlit app that reads a resume PDF, fin
 
 - **PDF Parsing with Honest Error Handling (`reader.py`)** — Extracts text with `pypdf`. Detects and cleanly rejects empty PDFs, scanned/image-only PDFs, missing files, password-protected PDFs, and corrupt/0-byte files.
 - **Editable Whole-Word Skill Extraction (`skills.py`, `skills_list.json`)** — 151 curated Software + Data/AI/ML skills with aliases (`Postgres` → `PostgreSQL`, `ML` → `Machine Learning`, `k8s` → `Kubernetes`, `c-sharp` → `C#`). Case-insensitive matching with careful boundary handling (`C` won't match `Chennai`/`C++`/`C-sharp`; `R` and `Go` are case-sensitive to avoid common initials/verbs).
-- **Official Adzuna API + Local Caching (`jobs.py`)** — Searches India (`country: in`) with optional role and city overrides. Caches responses locally in `cache/adzuna_cache.json` (gitignored) to conserve free-tier API calls, and asks before making a new live call if the cache is missing or expired. Never scrapes LinkedIn or Naukri.
+- **Public Demo Mode (Zero API Keys Needed)** — Automatically turns **ON** when no API keys are configured (such as a public Streamlit Community Cloud preview). Uses 8 clearly labelled fictional sample jobs (`sample_data/demo_jobs.json`), makes **0 Adzuna or Gemini API calls**, includes a one-click built-in dummy resume, and explicitly warns visitors **not to upload a real resume**. Local `.env` Live Mode continues to work automatically whenever API keys are present.
+- **Official Adzuna API + Local Caching (`jobs.py`)** — In Live Mode, searches India (`country: in`) with optional role and city overrides. Caches responses locally in `cache/adzuna_cache.json` (gitignored) to conserve free-tier API calls, and asks before making a new live call if the cache is missing or expired. Never scrapes LinkedIn or Naukri.
 - **Chunked Embeddings, Hybrid Scoring & Deduplication (`matcher.py`)** —
   - Splits long resumes into small overlapping chunks before embedding with `all-MiniLM-L6-v2` so text is not truncated.
   - Combines **Keyword score** (`matched / required skills` across title + snippet; shows `N/A` if 0 skills are listed) and **Embedding score** (cosine similarity) into a **Hybrid 50/50 score** (or embedding-only when a job lists 0 skills).
@@ -78,7 +79,7 @@ jobfit_ai/
 ├── requirements.txt           # Pinned Python dependencies
 ├── .env.example               # Template for required API keys (never commit .env)
 ├── .streamlit/config.toml     # Default Streamlit theme config
-├── sample_data/               # 3 fictional test PDFs (dummy, empty, scanned)
+├── sample_data/               # 3 fictional test PDFs + fictional demo_jobs.json
 ├── scripts/
 │   └── create_sample_pdfs.py  # Dev helper that generated the 3 dummy test PDFs
 ├── eval/
@@ -133,12 +134,13 @@ If labels are blank, the script intentionally refuses to calculate or invent met
 
 1. Push this repository to GitHub (confirm `.env`, `cache/`, `venv/`, and any personal PDFs are excluded).
 2. On [Streamlit Community Cloud](https://share.streamlit.io/), create a new app pointing to `app.py`.
-3. Under **App Settings → Secrets**, add:
+3. *(Optional for Live Mode)* Under **App Settings → Secrets**, add:
    ```toml
    ADZUNA_APP_ID = "your_adzuna_app_id"
    ADZUNA_APP_KEY = "your_adzuna_app_key"
    GEMINI_API_KEY = "your_gemini_api_key"
    ```
+   If you leave Secrets blank, the deployed app safely starts in **Public Demo Mode** by default (fictional jobs, 0 API calls, warning visitors not to upload real resumes).
 4. Note: `sentence-transformers` installs PyTorch, so the first cloud build/boot may take a few minutes.
 
 ---
